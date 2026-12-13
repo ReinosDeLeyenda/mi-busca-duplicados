@@ -1,4 +1,4 @@
-import os
+﻿import os
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -10,7 +10,10 @@ from video_utils import (
     normalizar_titulo_video,
     obtener_duracion_segundos,
     hash_rapido_video,
+    hash_completo_video,
     extraer_info_y_frame,
+    cargar_config,
+    guardar_config,
 )
 
 CARPETAS_SISTEMA_IGNORAR = {
@@ -27,83 +30,129 @@ class BuscadorVideosDuplicados(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Buscador y Comparador Multi-Disco / Red")
-        self.geometry("1160x810")
-        self.minsize(1000, 740)
+        self.geometry("1180x850")
+        self.minsize(1020, 760)
 
+        cfg = cargar_config()
         self.rutas_a_escanear = []
+        self.rutas_ignoradas = []
         self.parejas_duplicadas = []
         self.img_ref_a = None
         self.img_ref_b = None
-        self.incluir_calidades_var = tk.BooleanVar(value=True)
+        self.incluir_calidades_var = tk.BooleanVar(value=cfg.get("incluir_calidades", True))
+        self.hash_completo_var = tk.BooleanVar(value=cfg.get("hash_completo", False))
 
         self._construir_ui()
+        self._restaurar_listas_config(cfg)
+        self.protocol("WM_DELETE_WINDOW", self._al_cerrar)
 
     def _construir_ui(self):
-        # --- Panel Superior: Selección múltiple de discos y red ---
-        rutas_frame = ttk.LabelFrame(self, text="1. Discos, Carpetas y Ubicaciones de Red a Escanear", padding=8)
-        rutas_frame.pack(fill=tk.X, padx=10, pady=(8, 4))
+        top_container = ttk.Frame(self, padding=(10, 8, 10, 4))
+        top_container.pack(fill=tk.X)
+        top_container.columnconfigure(0, weight=3)
+        top_container.columnconfigure(1, weight=2)
+
+        rutas_frame = ttk.LabelFrame(top_container, text="1. Discos, Carpetas y Red a Escanear", padding=8)
+        rutas_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
         ctrl_col = ttk.Frame(rutas_frame)
-        ctrl_col.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        ctrl_col.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
 
-        ttk.Button(ctrl_col, text="➕ Añadir Carpeta / Disco / Red (Explorador)", command=self._agregar_desde_explorador).pack(fill=tk.X, pady=2)
-        ttk.Button(ctrl_col, text="💽 Añadir Todos los Discos Detectados", command=self._agregar_todas_unidades).pack(fill=tk.X, pady=2)
+        ttk.Button(ctrl_col, text="➕ Añadir Carpeta / Disco / Red", command=self._agregar_desde_explorador).pack(fill=tk.X, pady=2)
+        ttk.Button(ctrl_col, text="💽 Añadir Todos los Discos", command=self._agregar_todas_unidades).pack(fill=tk.X, pady=2)
 
         red_row = ttk.Frame(ctrl_col)
         red_row.pack(fill=tk.X, pady=2)
-        self.entry_ruta = ttk.Entry(red_row, width=32)
+        self.entry_ruta = ttk.Entry(red_row, width=26)
         self.entry_ruta.pack(side=tk.LEFT, padx=(0, 4))
         self.entry_ruta.insert(0, r"\\Servidor\Carpeta")
-        ttk.Button(red_row, text="Añadir Ruta", command=self._agregar_ruta_manual).pack(side=tk.LEFT)
+        ttk.Button(red_row, text="Añadir", command=self._agregar_ruta_manual).pack(side=tk.LEFT)
 
         ttk.Checkbutton(
             ctrl_col,
-            text="Incluir duplicados de distinta calidad (ej. 1080p vs 4K)",
+            text="Incluir distinta calidad (1080p vs 4K)",
             variable=self.incluir_calidades_var
         ).pack(anchor="w", pady=(4, 0))
+
+        ttk.Checkbutton(
+            ctrl_col,
+            text="Verificar Hash SHA-256 completo (100% bytes)",
+            variable=self.hash_completo_var
+        ).pack(anchor="w", pady=(2, 0))
 
         list_col = ttk.Frame(rutas_frame)
         list_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.listbox_rutas = tk.Listbox(list_col, height=5, selectmode=tk.EXTENDED)
         self.listbox_rutas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
         sb_r = ttk.Scrollbar(list_col, orient=tk.VERTICAL, command=self.listbox_rutas.yview)
         self.listbox_rutas.configure(yscrollcommand=sb_r.set)
         sb_r.pack(side=tk.RIGHT, fill=tk.Y)
 
         action_col = ttk.Frame(rutas_frame)
-        action_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
+        action_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
+        ttk.Button(action_col, text="❌ Quitar", command=self._quitar_ruta).pack(fill=tk.X, pady=2)
+        ttk.Button(action_col, text="🧹 Limpiar", command=self._limpiar_rutas).pack(fill=tk.X, pady=2)
+        ttk.Button(action_col, text="🔍 BUSCAR", command=self.iniciar_busqueda).pack(fill=tk.X, pady=(8, 0))
 
-        ttk.Button(action_col, text="❌ Quitar Seleccionada", command=self._quitar_ruta).pack(fill=tk.X, pady=2)
-        ttk.Button(action_col, text="🧹 Limpiar Lista", command=self._limpiar_rutas).pack(fill=tk.X, pady=2)
-        ttk.Button(action_col, text="🔍 INICIAR BÚSQUEDA", command=self.iniciar_busqueda).pack(fill=tk.X, pady=(8, 0))
+        ign_frame = ttk.LabelFrame(top_container, text="2. Carpetas o Patrones a Ignorar", padding=8)
+        ign_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
-        # --- Barra de estado y progreso ---
+        ign_ctrl = ttk.Frame(ign_frame)
+        ign_ctrl.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+
+        ttk.Button(ign_ctrl, text="🚫 Ignorar Carpeta (Explorador)", command=self._agregar_ignorada_explorador).pack(fill=tk.X, pady=2)
+
+        ign_row = ttk.Frame(ign_ctrl)
+        ign_row.pack(fill=tk.X, pady=2)
+        self.entry_ignorar = ttk.Entry(ign_row, width=20)
+        self.entry_ignorar.pack(side=tk.LEFT, padx=(0, 4))
+        self.entry_ignorar.insert(0, "Cinematics")
+        ttk.Button(ign_row, text="Ignorar", command=self._agregar_ignorada_manual).pack(side=tk.LEFT)
+
+        ttk.Label(ign_ctrl, text="Ej: ruta completa o nombre\n(wow, extras, samples...)", font=("Segoe UI", 8), foreground="#555555").pack(anchor="w", pady=(2, 0))
+
+        ign_list_col = ttk.Frame(ign_frame)
+        ign_list_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.listbox_ignoradas = tk.Listbox(ign_list_col, height=5, selectmode=tk.EXTENDED)
+        self.listbox_ignoradas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb_i = ttk.Scrollbar(ign_list_col, orient=tk.VERTICAL, command=self.listbox_ignoradas.yview)
+        self.listbox_ignoradas.configure(yscrollcommand=sb_i.set)
+        sb_i.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ign_act = ttk.Frame(ign_frame)
+        ign_act.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
+        ttk.Button(ign_act, text="❌ Quitar", command=self._quitar_ignorada).pack(fill=tk.X, pady=2)
+        ttk.Button(ign_act, text="🧹 Limpiar", command=self._limpiar_ignoradas).pack(fill=tk.X, pady=2)
+
         status_bar = ttk.Frame(self, padding=(10, 2))
         status_bar.pack(fill=tk.X)
-        self.status_var = tk.StringVar(value="Añade uno o varios discos/carpetas de red y pulsa INICIAR BÚSQUEDA.")
+        self.status_var = tk.StringVar(value="Añade discos/carpetas y pulsa BUSCAR. (En ROJO = Hash SHA-256 idéntico)")
         ttk.Label(status_bar, textvariable=self.status_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         self.progress = ttk.Progressbar(status_bar, mode="indeterminate", length=200)
         self.progress.pack(side=tk.RIGHT)
 
-        # --- Lista de Parejas Detectadas ---
-        list_frame = ttk.LabelFrame(self, text="2. Parejas de Vídeos Duplicados Detectados", padding=8)
+        list_frame = ttk.LabelFrame(self, text="3. Parejas de Vídeos Duplicados Detectados (Rojo = Hash Idéntico)", padding=8)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
 
         cols = ("tipo", "archivo", "tamanos", "carpeta_a", "carpeta_b")
         self.tv = ttk.Treeview(list_frame, columns=cols, show="headings", height=6, selectmode="browse")
-        self.tv.heading("tipo", text="Coincidencia")
+        self.tv.heading("tipo", text="Coincidencia / Hash")
         self.tv.heading("archivo", text="Archivo")
         self.tv.heading("tamanos", text="Tamaños (A / B)")
         self.tv.heading("carpeta_a", text="Ubicación Copia A")
         self.tv.heading("carpeta_b", text="Ubicación Copia B")
 
-        self.tv.column("tipo", width=110, anchor=tk.CENTER)
-        self.tv.column("archivo", width=230)
-        self.tv.column("tamanos", width=135, anchor=tk.CENTER)
-        self.tv.column("carpeta_a", width=320)
-        self.tv.column("carpeta_b", width=320)
+        self.tv.column("tipo", width=155, anchor=tk.CENTER)
+        self.tv.column("archivo", width=220)
+        self.tv.column("tamanos", width=130, anchor=tk.CENTER)
+        self.tv.column("carpeta_a", width=310)
+        self.tv.column("carpeta_b", width=310)
+
+        # Estilo en ROJO para los duplicados confirmados por HASH
+        self.tv.tag_configure("hash_exacto", background="#ffd6d6", foreground="#990000")
+        self.tv.tag_configure("calidad_distinta", background="#ffffff", foreground="#1f2937")
 
         sb = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tv.yview)
         self.tv.configure(yscrollcommand=sb.set)
@@ -111,29 +160,49 @@ class BuscadorVideosDuplicados(tk.Tk):
         self.tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tv.bind("<<TreeviewSelect>>", self._al_seleccionar_pareja)
 
-        # --- Panel Comparativo en 2 Columnas ---
         comp_frame = ttk.Frame(self, padding=(10, 0, 10, 10))
         comp_frame.pack(fill=tk.BOTH, expand=False)
-        comp_frame.columnconfigure(0, weight=1)
-        comp_frame.columnconfigure(1, weight=1)
+        comp_frame.columnconfigure(0, weight=1, uniform="cols")
+        comp_frame.columnconfigure(1, weight=1, uniform="cols")
 
         self.panel_a = self._crear_columna_preview(comp_frame, "COPIA A (Izquierda)", 0, "A")
         self.panel_b = self._crear_columna_preview(comp_frame, "COPIA B (Derecha)", 1, "B")
+    def _restaurar_listas_config(self, cfg):
+        for r in cfg.get("rutas_escanear", []):
+            if os.path.exists(r) and r not in self.rutas_a_escanear:
+                self.rutas_a_escanear.append(r)
+                self.listbox_rutas.insert(tk.END, r)
+        for ign in cfg.get("rutas_ignoradas", []):
+            if ign not in self.rutas_ignoradas:
+                self.rutas_ignoradas.append(ign)
+                self.listbox_ignoradas.insert(tk.END, ign)
+
+    def _persistir_config(self):
+        guardar_config(
+            self.rutas_a_escanear,
+            self.rutas_ignoradas,
+            self.incluir_calidades_var.get(),
+            self.hash_completo_var.get()
+        )
+
+    def _al_cerrar(self):
+        self._persistir_config()
+        self.destroy()
 
     def _crear_columna_preview(self, parent, titulo, col_idx, lado):
         box = ttk.LabelFrame(parent, text=titulo, padding=10)
         box.grid(row=0, column=col_idx, sticky="nsew", padx=(0 if col_idx == 0 else 6, 6 if col_idx == 0 else 0))
 
-        canvas_img = tk.Label(box, text="Selecciona un duplicado arriba\npara ver el fotograma", bg="#1e1e1e", fg="#aaaaaa", width=50, height=13)
+        canvas_img = tk.Label(box, text="Selecciona un duplicado arriba\npara ver el fotograma", bg="#1e1e1e", fg="#aaaaaa", width=48, height=12)
         canvas_img.pack(pady=(0, 8))
 
-        lbl_nombre = ttk.Label(box, text="Archivo: -", font=("Segoe UI", 9, "bold"), wraplength=480)
+        lbl_nombre = ttk.Label(box, text="Archivo: -", font=("Segoe UI", 9, "bold"), wraplength=500)
         lbl_nombre.pack(anchor="w")
 
         lbl_meta = ttk.Label(box, text="Resolución: - | Duración: - | Tamaño: -", foreground="#444444")
         lbl_meta.pack(anchor="w", pady=2)
 
-        lbl_ruta = ttk.Label(box, text="Ruta: -", font=("Segoe UI", 8), foreground="#666666", wraplength=480)
+        lbl_ruta = ttk.Label(box, text="Ruta: -", font=("Segoe UI", 8), foreground="#666666", wraplength=500)
         lbl_ruta.pack(anchor="w", pady=(0, 8))
 
         btn_frame = ttk.Frame(box)
@@ -177,8 +246,7 @@ class BuscadorVideosDuplicados(tk.Tk):
             self._registrar_ruta(texto)
 
     def _quitar_ruta(self):
-        seleccion = list(self.listbox_rutas.curselection())
-        for idx in reversed(seleccion):
+        for idx in reversed(list(self.listbox_rutas.curselection())):
             self.listbox_rutas.delete(idx)
             del self.rutas_a_escanear[idx]
 
@@ -186,22 +254,89 @@ class BuscadorVideosDuplicados(tk.Tk):
         self.listbox_rutas.delete(0, tk.END)
         self.rutas_a_escanear.clear()
 
+    def _registrar_ignorada(self, patron):
+        p = patron.strip()
+        if not p:
+            return
+        if os.path.isabs(p) or p.startswith("\\\\"):
+            p = os.path.normpath(p)
+        if p not in self.rutas_ignoradas:
+            self.rutas_ignoradas.append(p)
+            self.listbox_ignoradas.insert(tk.END, p)
+
+    def _agregar_ignorada_explorador(self):
+        carpeta = filedialog.askdirectory(title="Selecciona carpeta a ignorar")
+        if carpeta:
+            self._registrar_ignorada(carpeta)
+
+    def _agregar_ignorada_manual(self):
+        self._registrar_ignorada(self.entry_ignorar.get())
+        self.entry_ignorar.delete(0, tk.END)
+
+    def _quitar_ignorada(self):
+        for idx in reversed(list(self.listbox_ignoradas.curselection())):
+            self.listbox_ignoradas.delete(idx)
+            del self.rutas_ignoradas[idx]
+
+    def _limpiar_ignoradas(self):
+        self.listbox_ignoradas.delete(0, tk.END)
+        self.rutas_ignoradas.clear()
+
+    def _debe_ignorar_ruta(self, ruta_carpeta, ignoradas_norm):
+        ruta_low = os.path.normpath(ruta_carpeta).lower()
+        partes = set(ruta_low.split(os.sep))
+        for ign in ignoradas_norm:
+            if os.path.isabs(ign) or ign.startswith("\\\\"):
+                if ruta_low == ign or ruta_low.startswith(ign + os.sep):
+                    return True
+            else:
+                if ign in partes or ign in os.path.basename(ruta_low):
+                    return True
+        return False
+
     def iniciar_busqueda(self):
         if not self.rutas_a_escanear:
             messagebox.showinfo("Sin rutas", "Añade al menos un disco o carpeta antes de buscar.")
             return
+        self._persistir_config()
         self.tv.delete(*self.tv.get_children())
         self.parejas_duplicadas.clear()
         self.progress.start(10)
         incluir_calidades = self.incluir_calidades_var.get()
+        usar_hash_completo = self.hash_completo_var.get()
+        ignoradas_norm = [os.path.normpath(x).lower() if (os.path.isabs(x) or x.startswith("\\\\")) else x.lower() for x in self.rutas_ignoradas]
         self.status_var.set(f"Escaneando {len(self.rutas_a_escanear)} ubicaciones...")
         threading.Thread(
             target=self._escanear_duplicados,
-            args=(list(self.rutas_a_escanear), incluir_calidades),
+            args=(list(self.rutas_a_escanear), ignoradas_norm, incluir_calidades, usar_hash_completo),
             daemon=True
         ).start()
+    def _insertar_pareja_en_vivo(self, tipo, tag_color, ruta_a, ruta_b):
+        idx = len(self.parejas_duplicadas)
+        self.parejas_duplicadas.append((tipo, tag_color, ruta_a, ruta_b))
+        try:
+            tam_a = tamano_legible(os.path.getsize(ruta_a))
+            tam_b = tamano_legible(os.path.getsize(ruta_b))
+            tamanos_txt = tam_a if tam_a == tam_b else f"{tam_a} / {tam_b}"
+        except OSError:
+            tamanos_txt = "?"
+        self.tv.insert(
+            "",
+            tk.END,
+            iid=str(idx),
+            values=(
+                tipo,
+                os.path.basename(ruta_a),
+                tamanos_txt,
+                os.path.dirname(ruta_a),
+                os.path.dirname(ruta_b)
+            ),
+            tags=(tag_color,)
+        )
+        if idx == 0:
+            self.tv.selection_set("0")
 
-    def _escanear_duplicados(self, lista_rutas, incluir_calidades):
+    def _escanear_duplicados(self, lista_rutas, ignoradas_norm, incluir_calidades, usar_hash_completo):
         try:
             por_tamano = {}
             todos_videos = []
@@ -209,7 +344,14 @@ class BuscadorVideosDuplicados(tk.Tk):
 
             for raiz in lista_rutas:
                 for root, dirs, files in os.walk(raiz):
-                    dirs[:] = [d for d in dirs if d.lower() not in CARPETAS_SISTEMA_IGNORAR]
+                    if self._debe_ignorar_ruta(root, ignoradas_norm):
+                        dirs[:] = []
+                        continue
+                    dirs[:] = [
+                        d for d in dirs
+                        if d.lower() not in CARPETAS_SISTEMA_IGNORAR
+                        and not self._debe_ignorar_ruta(os.path.join(root, d), ignoradas_norm)
+                    ]
                     for f in files:
                         if os.path.splitext(f)[1].lower() in EXTS_VIDEO:
                             ruta = os.path.normpath(os.path.join(root, f))
@@ -227,31 +369,36 @@ class BuscadorVideosDuplicados(tk.Tk):
                                 continue
 
             candidatos = [rutas for rutas in por_tamano.values() if len(rutas) > 1]
-            self.after(0, lambda: self.status_var.set(f"Verificando huella digital en {len(candidatos)} grupos exactos..."))
+            modo_txt = "SHA-256 completo (100%)" if usar_hash_completo else "SHA-256 rápido (5 puntos)"
+            self.after(0, lambda: self.status_var.set(f"Calculando {modo_txt} en {len(candidatos)} grupos..."))
 
             parejas = []
             pares_registrados = set()
+            func_hash = hash_completo_video if usar_hash_completo else hash_rapido_video
 
-            # 1. Duplicados exactos (mismo tamaño + mismo hash rápido)
-            for grupo in candidatos:
+            total_cand = len(candidatos)
+            for idx_g, grupo in enumerate(candidatos, 1):
+                nombre_muestra = os.path.basename(grupo[0])
+                self.after(0, lambda i=idx_g, t=total_cand, n=nombre_muestra: self.status_var.set(f"[{i}/{t}] Analizando ({modo_txt}): {n}"))
                 por_hash = {}
                 for ruta in grupo:
                     try:
-                        h = hash_rapido_video(ruta)
+                        h = func_hash(ruta)
                         por_hash.setdefault(h, []).append(ruta)
                     except OSError:
                         continue
 
-                for rutas_iguales in por_hash.values():
+                for h_val, rutas_iguales in por_hash.items():
                     if len(rutas_iguales) > 1:
                         base = rutas_iguales[0]
                         for dup in rutas_iguales[1:]:
                             par_id = tuple(sorted((base.lower(), dup.lower())))
                             if par_id not in pares_registrados:
                                 pares_registrados.add(par_id)
-                                parejas.append(("Idéntico", base, dup))
+                                item = (f"HASH [{h_val[:8]}]", "hash_exacto", base, dup)
+                                parejas.append(item)
+                                self.after(0, lambda it=item: self._insertar_pareja_en_vivo(*it))
 
-            # 2. Duplicados de distinta calidad (1080p vs 4K) por título limpio + duración
             if incluir_calidades:
                 self.after(0, lambda: self.status_var.set("Buscando versiones de distinta calidad (1080p vs 4K)..."))
                 por_titulo = {}
@@ -275,10 +422,9 @@ class BuscadorVideosDuplicados(tk.Tk):
                             par_id = tuple(sorted((r1.lower(), r2.lower())))
                             if par_id in pares_registrados:
                                 continue
-                            # Coinciden si la duración es prácticamente igual (margen 3 seg) o ambos sin leer
                             if (d1 > 0 and d2 > 0 and abs(d1 - d2) <= 3) or (d1 == 0 and d2 == 0):
                                 pares_registrados.add(par_id)
-                                parejas.append(("1080p / 4K", r1, r2))
+                                parejas.append(("1080p / 4K", "calidad_distinta", r1, r2))
 
             self.after(0, lambda: self._mostrar_resultados(parejas))
         except Exception as e:
@@ -287,37 +433,24 @@ class BuscadorVideosDuplicados(tk.Tk):
             self.after(0, self.progress.stop)
 
     def _mostrar_resultados(self, parejas):
-        self.parejas_duplicadas = parejas
         if not parejas:
             self.status_var.set("Búsqueda finalizada: 0 vídeos duplicados encontrados.")
             messagebox.showinfo("Sin duplicados", "No se encontraron archivos de vídeo duplicados.")
             return
 
-        self.status_var.set(f"Encontradas {len(parejas)} parejas de vídeos duplicados.")
-        for idx, (tipo, ruta_a, ruta_b) in enumerate(parejas):
-            tam_a = tamano_legible(os.path.getsize(ruta_a))
-            tam_b = tamano_legible(os.path.getsize(ruta_b))
-            tamanos_txt = tam_a if tam_a == tam_b else f"{tam_a} / {tam_b}"
-            self.tv.insert(
-                "",
-                tk.END,
-                iid=str(idx),
-                values=(
-                    tipo,
-                    os.path.basename(ruta_a),
-                    tamanos_txt,
-                    os.path.dirname(ruta_a),
-                    os.path.dirname(ruta_b)
-                )
-            )
-        self.tv.selection_set("0")
+        for item in parejas:
+            if item not in self.parejas_duplicadas:
+                self._insertar_pareja_en_vivo(*item)
+
+        total_hash = sum(1 for p in self.parejas_duplicadas if p[1] == "hash_exacto")
+        self.status_var.set(f"Finalizado: {len(self.parejas_duplicadas)} parejas ({total_hash} en ROJO confirmadas por Hash SHA-256).")
 
     def _al_seleccionar_pareja(self, _event):
         sel = self.tv.selection()
         if not sel:
             return
         idx = int(sel[0])
-        _, ruta_a, ruta_b = self.parejas_duplicadas[idx]
+        _, _, ruta_a, ruta_b = self.parejas_duplicadas[idx]
 
         self.status_var.set("Generando vista previa de fotogramas...")
         threading.Thread(target=self._cargar_previews_async, args=(ruta_a, ruta_b), daemon=True).start()
@@ -338,9 +471,9 @@ class BuscadorVideosDuplicados(tk.Tk):
             panel["ruta"].config(text=f"Ruta: {info['ruta']}")
 
             if img_ref:
-                panel["img"].config(image=img_ref, text="", width=360, height=202)
+                panel["img"].config(image=img_ref, text="", width=340, height=190)
             else:
-                panel["img"].config(image="", text="No se pudo extraer fotograma", width=50, height=13)
+                panel["img"].config(image="", text="No se pudo extraer fotograma", width=48, height=12)
 
         self.status_var.set("Vista previa cargada. Compara ambas columnas antes de eliminar.")
 
@@ -378,13 +511,14 @@ class BuscadorVideosDuplicados(tk.Tk):
 
         if eliminar_archivo_seguro(ruta):
             self.tv.delete(sel[0])
-            panel["img"].config(image="", text="Archivo eliminado", width=50, height=13)
+            panel["img"].config(image="", text="Archivo eliminado", width=48, height=12)
             panel["ruta_actual"] = None
             messagebox.showinfo("Eliminado", "El vídeo se ha eliminado correctamente.")
         else:
             messagebox.showerror("Error", "No se pudo eliminar el archivo (comprueba permisos de escritura en red).")
 
-
 if __name__ == "__main__":
     app = BuscadorVideosDuplicados()
     app.mainloop()
+
+
