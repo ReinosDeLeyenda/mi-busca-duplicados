@@ -2,15 +2,40 @@
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+      - master
 
 permissions:
   contents: write
 
 jobs:
+  detectar_version:
+    name: Comprobar mensaje de commit
+    runs-on: ubuntu-latest
+    outputs:
+      crear_release: ${{ steps.check.outputs.crear }}
+      tag_version: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Extraer "version x.x.x" del commit
+        id: check
+        run: |
+          MSG="${{ github.event.head_commit.message }}"
+          echo "Mensaje recibido: $MSG"
+          if [[ "$MSG" =~ [Vv]ersi[oó]n[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            VER="${BASH_REMATCH[1]}"
+            echo "crear=true" >> $GITHUB_OUTPUT
+            echo "tag=v$VER" >> $GITHUB_OUTPUT
+            echo "Versión detectada: v$VER"
+          else
+            echo "crear=false" >> $GITHUB_OUTPUT
+            echo "No se indicó versión en el commit. Se omite la compilación."
+          fi
+
   build:
     name: Compilar para ${{ matrix.os_name }}
+    needs: detectar_version
+    if: needs.detectar_version.outputs.crear_release == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -18,13 +43,10 @@ jobs:
         include:
           - runner: windows-latest
             os_name: Windows-x64
-            ext: .exe
           - runner: ubuntu-latest
             os_name: Linux-x64
-            ext: ""
           - runner: macos-latest
             os_name: macOS-Universal
-            ext: ""
 
     steps:
       - name: Descargar código
@@ -39,7 +61,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk
+          sudo apt-get install -y python3-tk zip
 
       - name: Instalar dependencias Python
         run: |
@@ -50,15 +72,18 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed --name "BuscadorVideosDuplicados-${{ matrix.os_name }}" video_duplicados.py
 
-      - name: Empaquetar para macOS/Linux (ZIP para conservar permisos)
+      - name: Empaquetar para macOS/Linux (ZIP)
         if: runner.os != 'Windows'
         run: |
           cd dist
           zip -r "BuscadorVideosDuplicados-${{ matrix.os_name }}.zip" .
 
-      - name: Subir artefactos a GitHub Release
+      - name: Publicar en GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.detectar_version.outputs.tag_version }}
+          name: "Release ${{ needs.detectar_version.outputs.tag_version }}"
+          generate_release_notes: true
           files: |
             dist/*.exe
             dist/*.zip
