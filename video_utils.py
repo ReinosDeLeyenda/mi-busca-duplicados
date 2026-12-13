@@ -1,5 +1,7 @@
 ﻿import ctypes
-from ctypes import wintypes
+import platform
+import subprocess
+import sys
 import hashlib
 import os
 import re
@@ -10,36 +12,51 @@ from PIL import Image, ImageTk
 EXTS_VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".flv", ".webm"}
 
 def listar_unidades_windows():
-    """Detecta todas las letras de unidad activas (locales, USB y red mapeada)"""
-    unidades = []
-    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
-    for letra in string.ascii_uppercase:
-        if bitmask & 1:
-            unidades.append(f"{letra}:\\")
-        bitmask >>= 1
-    return unidades
+    """Detecta unidades/volúmenes montados en Windows, macOS y Linux"""
+    sistema = platform.system()
+    if sistema == "Windows":
+        unidades = []
+        bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+        for letra in string.ascii_uppercase:
+            if bitmask & 1:
+                unidades.append(f"{letra}:\\")
+            bitmask >>= 1
+        return unidades
+    elif sistema == "Darwin":
+        vols = ["/Volumes/" + d for d in os.listdir("/Volumes")] if os.path.exists("/Volumes") else []
+        return vols or [os.path.expanduser("~")]
+    else:
+        puntos = []
+        for base in ("/media", "/mnt", "/run/media"):
+            if os.path.exists(base):
+                for root, dirs, _ in os.walk(base):
+                    for d in dirs:
+                        puntos.append(os.path.join(root, d))
+                    break
+        return puntos or [os.path.expanduser("~")]
 
 def eliminar_archivo_seguro(ruta):
-    r"""
-    Intenta enviar a la Papelera de Windows.
-    Nota: En rutas de red UNC (\\Servidor\...) Windows borra permanentemente.
-    """
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [
-            ("hwnd", wintypes.HWND),
-            ("wFunc", wintypes.UINT),
-            ("pFrom", wintypes.LPCWSTR),
-            ("pTo", wintypes.LPCWSTR),
-            ("fFlags", wintypes.UINT),
-            ("fAnyOperationsAborted", wintypes.BOOL),
-            ("hNameMappings", wintypes.LPVOID),
-            ("lpszProgressTitle", wintypes.LPCWSTR),
-        ]
-    op = SHFILEOPSTRUCTW()
-    op.wFunc = 3  # FO_DELETE
-    op.pFrom = os.path.normpath(ruta) + "\0\0"
-    op.fFlags = 0x40 | 0x10 | 0x04  # FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
-    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+    """Envía a la papelera mediante send2trash si está disponible o elimina en red/fallback"""
+    try:
+        from send2trash import send2trash
+        send2trash(os.path.normpath(ruta))
+        return True
+    except Exception:
+        try:
+            os.remove(ruta)
+            return True
+        except Exception:
+            return False
+
+def abrir_ruta_sistema(ruta):
+    """Abre un archivo o carpeta en Windows, macOS o Linux"""
+    sistema = platform.system()
+    if sistema == "Windows":
+        os.startfile(ruta)
+    elif sistema == "Darwin":
+        subprocess.Popen(["open", ruta])
+    else:
+        subprocess.Popen(["xdg-open", ruta])
 
 def tamano_legible(bytes_size):
     for unidad in ("B", "KB", "MB", "GB", "TB"):
@@ -176,3 +193,4 @@ def guardar_config(rutas_escanear, rutas_ignoradas, incluir_calidades, hash_comp
             json.dump(datos, f, indent=4, ensure_ascii=False)
     except Exception:
         pass
+

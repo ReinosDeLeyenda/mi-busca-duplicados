@@ -1,2 +1,4 @@
-opencv-python>=4.8.0
+﻿opencv-python-headless>=4.8.0
 Pillow>=10.0.0
+Send2Trash>=1.8.2
+pyinstaller>=6.0.0

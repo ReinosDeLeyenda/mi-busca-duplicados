@@ -6,6 +6,7 @@ from video_utils import (
     EXTS_VIDEO,
     listar_unidades_windows,
     eliminar_archivo_seguro,
+    abrir_ruta_sistema,
     tamano_legible,
     normalizar_titulo_video,
     obtener_duracion_segundos,
@@ -481,13 +482,13 @@ class BuscadorVideosDuplicados(tk.Tk):
         panel = self.panel_a if lado == "A" else self.panel_b
         ruta = panel["ruta_actual"]
         if ruta and os.path.exists(os.path.dirname(ruta)):
-            os.startfile(os.path.dirname(ruta))
+            abrir_ruta_sistema(os.path.dirname(ruta))
 
     def _reproducir_video(self, lado):
         panel = self.panel_a if lado == "A" else self.panel_b
         ruta = panel["ruta_actual"]
         if ruta and os.path.exists(ruta):
-            os.startfile(ruta)
+            abrir_ruta_sistema(ruta)
 
     def _borrar_copia(self, lado):
         sel = self.tv.selection()
@@ -520,5 +521,6 @@ class BuscadorVideosDuplicados(tk.Tk):
 if __name__ == "__main__":
     app = BuscadorVideosDuplicados()
     app.mainloop()
+
 
 

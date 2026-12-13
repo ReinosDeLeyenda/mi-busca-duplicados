@@ -1,0 +1,64 @@
+﻿name: Compilar y Publicar Releases (Win / Linux / macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compilar para ${{ matrix.os_name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_name: Windows-x64
+            ext: .exe
+          - runner: ubuntu-latest
+            os_name: Linux-x64
+            ext: ""
+          - runner: macos-latest
+            os_name: macOS-Universal
+            ext: ""
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias del sistema (Linux Tkinter)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+
+      - name: Instalar dependencias Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compilar con PyInstaller
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name "BuscadorVideosDuplicados-${{ matrix.os_name }}" video_duplicados.py
+
+      - name: Empaquetar para macOS/Linux (ZIP para conservar permisos)
+        if: runner.os != 'Windows'
+        run: |
+          cd dist
+          zip -r "BuscadorVideosDuplicados-${{ matrix.os_name }}.zip" .
+
+      - name: Subir artefactos a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.exe
+            dist/*.zip
