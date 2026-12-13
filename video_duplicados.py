@@ -4,6 +4,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from video_utils import (
     EXTS_VIDEO,
+    HashCacheDB,
+    detectar_idiomas,
     listar_unidades_windows,
     eliminar_archivo_seguro,
     abrir_ruta_sistema,
@@ -31,16 +33,18 @@ class BuscadorVideosDuplicados(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Buscador y Comparador Multi-Disco / Red")
-        self.geometry("1180x850")
-        self.minsize(1020, 760)
+        self.geometry("1180x860")
+        self.minsize(1020, 770)
 
         cfg = cargar_config()
+        self.cache_db = HashCacheDB()
         self.rutas_a_escanear = []
         self.rutas_ignoradas = []
         self.parejas_duplicadas = []
         self.img_ref_a = None
         self.img_ref_b = None
         self.incluir_calidades_var = tk.BooleanVar(value=cfg.get("incluir_calidades", True))
+        self.ignorar_idiomas_var = tk.BooleanVar(value=cfg.get("ignorar_idiomas", True))
         self.hash_completo_var = tk.BooleanVar(value=cfg.get("hash_completo", False))
 
         self._construir_ui()
@@ -73,18 +77,24 @@ class BuscadorVideosDuplicados(tk.Tk):
             ctrl_col,
             text="Incluir distinta calidad (1080p vs 4K)",
             variable=self.incluir_calidades_var
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(anchor="w", pady=(3, 0))
 
         ttk.Checkbutton(
             ctrl_col,
-            text="Verificar Hash SHA-256 completo (100% bytes)",
+            text="Ignorar diferentes idiomas (Latino / Cast / VOSE)",
+            variable=self.ignorar_idiomas_var
+        ).pack(anchor="w", pady=(1, 0))
+
+        ttk.Checkbutton(
+            ctrl_col,
+            text="Hash SHA-256 completo (con caché SQLite)",
             variable=self.hash_completo_var
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(anchor="w", pady=(1, 0))
 
         list_col = ttk.Frame(rutas_frame)
         list_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.listbox_rutas = tk.Listbox(list_col, height=5, selectmode=tk.EXTENDED)
+        self.listbox_rutas = tk.Listbox(list_col, height=6, selectmode=tk.EXTENDED)
         self.listbox_rutas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb_r = ttk.Scrollbar(list_col, orient=tk.VERTICAL, command=self.listbox_rutas.yview)
         self.listbox_rutas.configure(yscrollcommand=sb_r.set)
@@ -94,7 +104,7 @@ class BuscadorVideosDuplicados(tk.Tk):
         action_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
         ttk.Button(action_col, text="❌ Quitar", command=self._quitar_ruta).pack(fill=tk.X, pady=2)
         ttk.Button(action_col, text="🧹 Limpiar", command=self._limpiar_rutas).pack(fill=tk.X, pady=2)
-        ttk.Button(action_col, text="🔍 BUSCAR", command=self.iniciar_busqueda).pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(action_col, text="🔍 BUSCAR", command=self.iniciar_busqueda).pack(fill=tk.X, pady=(12, 0))
 
         ign_frame = ttk.LabelFrame(top_container, text="2. Carpetas o Patrones a Ignorar", padding=8)
         ign_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
@@ -116,7 +126,7 @@ class BuscadorVideosDuplicados(tk.Tk):
         ign_list_col = ttk.Frame(ign_frame)
         ign_list_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.listbox_ignoradas = tk.Listbox(ign_list_col, height=5, selectmode=tk.EXTENDED)
+        self.listbox_ignoradas = tk.Listbox(ign_list_col, height=6, selectmode=tk.EXTENDED)
         self.listbox_ignoradas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb_i = ttk.Scrollbar(ign_list_col, orient=tk.VERTICAL, command=self.listbox_ignoradas.yview)
         self.listbox_ignoradas.configure(yscrollcommand=sb_i.set)
@@ -129,7 +139,7 @@ class BuscadorVideosDuplicados(tk.Tk):
 
         status_bar = ttk.Frame(self, padding=(10, 2))
         status_bar.pack(fill=tk.X)
-        self.status_var = tk.StringVar(value="Añade discos/carpetas y pulsa BUSCAR. (En ROJO = Hash SHA-256 idéntico)")
+        self.status_var = tk.StringVar(value="Listo. (ROJO = Hash SHA-256 idéntico | Caché SQLite activa)")
         ttk.Label(status_bar, textvariable=self.status_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         self.progress = ttk.Progressbar(status_bar, mode="indeterminate", length=200)
         self.progress.pack(side=tk.RIGHT)
@@ -151,7 +161,6 @@ class BuscadorVideosDuplicados(tk.Tk):
         self.tv.column("carpeta_a", width=310)
         self.tv.column("carpeta_b", width=310)
 
-        # Estilo en ROJO para los duplicados confirmados por HASH
         self.tv.tag_configure("hash_exacto", background="#ffd6d6", foreground="#990000")
         self.tv.tag_configure("calidad_distinta", background="#ffffff", foreground="#1f2937")
 
@@ -183,6 +192,7 @@ class BuscadorVideosDuplicados(tk.Tk):
             self.rutas_a_escanear,
             self.rutas_ignoradas,
             self.incluir_calidades_var.get(),
+            self.ignorar_idiomas_var.get(),
             self.hash_completo_var.get()
         )
 
@@ -304,14 +314,16 @@ class BuscadorVideosDuplicados(tk.Tk):
         self.parejas_duplicadas.clear()
         self.progress.start(10)
         incluir_calidades = self.incluir_calidades_var.get()
+        ignorar_idiomas = self.ignorar_idiomas_var.get()
         usar_hash_completo = self.hash_completo_var.get()
         ignoradas_norm = [os.path.normpath(x).lower() if (os.path.isabs(x) or x.startswith("\\\\")) else x.lower() for x in self.rutas_ignoradas]
         self.status_var.set(f"Escaneando {len(self.rutas_a_escanear)} ubicaciones...")
         threading.Thread(
             target=self._escanear_duplicados,
-            args=(list(self.rutas_a_escanear), ignoradas_norm, incluir_calidades, usar_hash_completo),
+            args=(list(self.rutas_a_escanear), ignoradas_norm, incluir_calidades, ignorar_idiomas, usar_hash_completo),
             daemon=True
         ).start()
+
     def _insertar_pareja_en_vivo(self, tipo, tag_color, ruta_a, ruta_b):
         idx = len(self.parejas_duplicadas)
         self.parejas_duplicadas.append((tipo, tag_color, ruta_a, ruta_b))
@@ -337,7 +349,17 @@ class BuscadorVideosDuplicados(tk.Tk):
         if idx == 0:
             self.tv.selection_set("0")
 
-    def _escanear_duplicados(self, lista_rutas, ignoradas_norm, incluir_calidades, usar_hash_completo):
+    def _obtener_hash_con_cache(self, ruta, usar_hash_completo):
+        st = os.stat(ruta)
+        tam, mtime = st.st_size, st.st_mtime
+        h = self.cache_db.obtener_hash(ruta, tam, mtime, completo=usar_hash_completo)
+        if h:
+            return h, True
+        func = hash_completo_video if usar_hash_completo else hash_rapido_video
+        h = func(ruta)
+        self.cache_db.guardar_hash(ruta, tam, mtime, h, completo=usar_hash_completo)
+        return h, False
+    def _escanear_duplicados(self, lista_rutas, ignoradas_norm, incluir_calidades, ignorar_idiomas, usar_hash_completo):
         try:
             por_tamano = {}
             todos_videos = []
@@ -370,21 +392,22 @@ class BuscadorVideosDuplicados(tk.Tk):
                                 continue
 
             candidatos = [rutas for rutas in por_tamano.values() if len(rutas) > 1]
-            modo_txt = "SHA-256 completo (100%)" if usar_hash_completo else "SHA-256 rápido (5 puntos)"
-            self.after(0, lambda: self.status_var.set(f"Calculando {modo_txt} en {len(candidatos)} grupos..."))
-
-            parejas = []
-            pares_registrados = set()
-            func_hash = hash_completo_video if usar_hash_completo else hash_rapido_video
-
             total_cand = len(candidatos)
+            modo_txt = "SHA-256 completo" if usar_hash_completo else "SHA-256 rápido"
+            pares_registrados = set()
+            en_cache = 0
+
             for idx_g, grupo in enumerate(candidatos, 1):
                 nombre_muestra = os.path.basename(grupo[0])
-                self.after(0, lambda i=idx_g, t=total_cand, n=nombre_muestra: self.status_var.set(f"[{i}/{t}] Analizando ({modo_txt}): {n}"))
+                self.after(0, lambda i=idx_g, t=total_cand, n=nombre_muestra, c=en_cache: self.status_var.set(
+                    f"[{i}/{t}] {modo_txt} (Caché: {c}): {n}"
+                ))
                 por_hash = {}
                 for ruta in grupo:
                     try:
-                        h = func_hash(ruta)
+                        h, desde_cache = self._obtener_hash_con_cache(ruta, usar_hash_completo)
+                        if desde_cache:
+                            en_cache += 1
                         por_hash.setdefault(h, []).append(ruta)
                     except OSError:
                         continue
@@ -397,7 +420,6 @@ class BuscadorVideosDuplicados(tk.Tk):
                             if par_id not in pares_registrados:
                                 pares_registrados.add(par_id)
                                 item = (f"HASH [{h_val[:8]}]", "hash_exacto", base, dup)
-                                parejas.append(item)
                                 self.after(0, lambda it=item: self._insertar_pareja_en_vivo(*it))
 
             if incluir_calidades:
@@ -414,37 +436,38 @@ class BuscadorVideosDuplicados(tk.Tk):
                     con_duracion = []
                     for ruta, tam in lista_items:
                         dur = obtener_duracion_segundos(ruta)
-                        con_duracion.append((ruta, tam, dur))
+                        idiomas = detectar_idiomas(ruta) if ignorar_idiomas else set()
+                        con_duracion.append((ruta, tam, dur, idiomas))
 
                     for i in range(len(con_duracion)):
                         for j in range(i + 1, len(con_duracion)):
-                            r1, t1, d1 = con_duracion[i]
-                            r2, t2, d2 = con_duracion[j]
+                            r1, t1, d1, id1 = con_duracion[i]
+                            r2, t2, d2, id2 = con_duracion[j]
                             par_id = tuple(sorted((r1.lower(), r2.lower())))
                             if par_id in pares_registrados:
                                 continue
+                            if ignorar_idiomas and id1 and id2 and id1 != id2:
+                                continue
                             if (d1 > 0 and d2 > 0 and abs(d1 - d2) <= 3) or (d1 == 0 and d2 == 0):
                                 pares_registrados.add(par_id)
-                                parejas.append(("1080p / 4K", "calidad_distinta", r1, r2))
+                                item = ("1080p / 4K", "calidad_distinta", r1, r2)
+                                self.after(0, lambda it=item: self._insertar_pareja_en_vivo(*it))
 
-            self.after(0, lambda: self._mostrar_resultados(parejas))
+            self.after(0, lambda: self._finalizar_busqueda(en_cache))
         except Exception as e:
             self.after(0, lambda: messagebox.showerror("Error", str(e)))
         finally:
             self.after(0, self.progress.stop)
 
-    def _mostrar_resultados(self, parejas):
-        if not parejas:
-            self.status_var.set("Búsqueda finalizada: 0 vídeos duplicados encontrados.")
+    def _finalizar_busqueda(self, en_cache):
+        if not self.parejas_duplicadas:
+            self.status_var.set(f"Finalizado: 0 duplicados (Hashes reutilizados desde caché: {en_cache}).")
             messagebox.showinfo("Sin duplicados", "No se encontraron archivos de vídeo duplicados.")
             return
-
-        for item in parejas:
-            if item not in self.parejas_duplicadas:
-                self._insertar_pareja_en_vivo(*item)
-
         total_hash = sum(1 for p in self.parejas_duplicadas if p[1] == "hash_exacto")
-        self.status_var.set(f"Finalizado: {len(self.parejas_duplicadas)} parejas ({total_hash} en ROJO confirmadas por Hash SHA-256).")
+        self.status_var.set(
+            f"Finalizado: {len(self.parejas_duplicadas)} parejas ({total_hash} en ROJO por Hash | Caché usada: {en_cache})."
+        )
 
     def _al_seleccionar_pareja(self, _event):
         sel = self.tv.selection()
@@ -452,7 +475,6 @@ class BuscadorVideosDuplicados(tk.Tk):
             return
         idx = int(sel[0])
         _, _, ruta_a, ruta_b = self.parejas_duplicadas[idx]
-
         self.status_var.set("Generando vista previa de fotogramas...")
         threading.Thread(target=self._cargar_previews_async, args=(ruta_a, ruta_b), daemon=True).start()
 
@@ -464,18 +486,15 @@ class BuscadorVideosDuplicados(tk.Tk):
     def _actualizar_ui_previews(self, info_a, info_b):
         self.img_ref_a = info_a["imagen"]
         self.img_ref_b = info_b["imagen"]
-
         for panel, info, img_ref in [(self.panel_a, info_a, self.img_ref_a), (self.panel_b, info_b, self.img_ref_b)]:
             panel["ruta_actual"] = info["ruta"]
             panel["nombre"].config(text=f"Archivo: {info['nombre']}")
             panel["meta"].config(text=f"Resolución: {info['resolucion']}  |  Duración: {info['duracion']}  |  Tamaño: {info['tamano']}")
             panel["ruta"].config(text=f"Ruta: {info['ruta']}")
-
             if img_ref:
                 panel["img"].config(image=img_ref, text="", width=340, height=190)
             else:
                 panel["img"].config(image="", text="No se pudo extraer fotograma", width=48, height=12)
-
         self.status_var.set("Vista previa cargada. Compara ambas columnas antes de eliminar.")
 
     def _abrir_carpeta(self, lado):
@@ -499,28 +518,22 @@ class BuscadorVideosDuplicados(tk.Tk):
         if not ruta or not os.path.exists(ruta):
             messagebox.showwarning("Aviso", "El archivo ya no existe.")
             return
-
         es_red = ruta.startswith("\\\\")
         aviso = (
-            f"ATENCIÓN: Al estar en red, Windows lo borrará PERMANENTEMENTE (sin Papelera).\n\n¿Eliminar Copia {lado}?\n{ruta}"
+            f"ATENCIÓN: Al estar en red, se borrará PERMANENTEMENTE (sin Papelera).\n\n¿Eliminar Copia {lado}?\n{ruta}"
             if es_red else
             f"¿Enviar la Copia {lado} a la Papelera de reciclaje?\n\n{ruta}"
         )
-
         if not messagebox.askyesno("Confirmar eliminación", aviso):
             return
-
         if eliminar_archivo_seguro(ruta):
             self.tv.delete(sel[0])
             panel["img"].config(image="", text="Archivo eliminado", width=48, height=12)
             panel["ruta_actual"] = None
             messagebox.showinfo("Eliminado", "El vídeo se ha eliminado correctamente.")
         else:
-            messagebox.showerror("Error", "No se pudo eliminar el archivo (comprueba permisos de escritura en red).")
+            messagebox.showerror("Error", "No se pudo eliminar el archivo.")
 
 if __name__ == "__main__":
     app = BuscadorVideosDuplicados()
     app.mainloop()
-
-
-

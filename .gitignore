@@ -29,3 +29,6 @@ Desktop.ini
 
 # Configuración local del usuario
 *.json
+
+# Base de datos de caché de hashes
+*.db

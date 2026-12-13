@@ -1,18 +1,93 @@
 ﻿import ctypes
-import platform
-import subprocess
-import sys
 import hashlib
+import json
 import os
+import platform
 import re
+import sqlite3
 import string
+import subprocess
 import cv2
 from PIL import Image, ImageTk
 
 EXTS_VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".flv", ".webm"}
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+CACHE_DB_FILE = os.path.join(BASE_DIR, "hashes_cache.db")
+
+IDIOMAS_MAP = {
+    "latino": r"\b(latino|lat|esp[\s._-]*lat)\b",
+    "castellano": r"\b(castellano|cast|esp|espa[ñn]ol|spanish)\b",
+    "ingles": r"\b(english|eng|ingl[eé]s|vo|vose|vos)\b",
+    "frances": r"\b(french|fre|fra|franc[eé]s)\b",
+    "aleman": r"\b(german|ger|deu|alem[aá]n)\b",
+    "italiano": r"\b(italian|ita|italiano)\b",
+    "portugues": r"\b(portuguese|por|pt|pt-br|portugu[eé]s)\b",
+    "japones": r"\b(japanese|jap|jpn|japon[eé]s)\b",
+    "coreano": r"\b(korean|kor|coreano)\b",
+    "ruso": r"\b(russian|rus|ruso)\b",
+}
+
+class HashCacheDB:
+    """Almacena los hashes calculados en SQLite para reanudar análisis entre sesiones/actualizaciones"""
+    def __init__(self, db_path=CACHE_DB_FILE):
+        self.db_path = db_path
+        self._init_db()
+
+    def _init_db(self):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS file_hashes (
+                    ruta TEXT PRIMARY KEY,
+                    tamano INTEGER NOT NULL,
+                    mtime REAL NOT NULL,
+                    hash_rapido TEXT,
+                    hash_completo TEXT
+                )
+            """)
+
+    def obtener_hash(self, ruta, tamano, mtime, completo=False):
+        col = "hash_completo" if completo else "hash_rapido"
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                row = conn.execute(
+                    f"SELECT {col} FROM file_hashes WHERE ruta = ? AND tamano = ? AND ABS(mtime - ?) < 0.01",
+                    (ruta, tamano, mtime)
+                ).fetchone()
+                return row[0] if row and row[0] else None
+        except Exception:
+            return None
+
+    def guardar_hash(self, ruta, tamano, mtime, valor_hash, completo=False):
+        col = "hash_completo" if completo else "hash_rapido"
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                existe = conn.execute(
+                    "SELECT tamano, mtime FROM file_hashes WHERE ruta = ?", (ruta,)
+                ).fetchone()
+                if existe and existe[0] == tamano and abs(existe[1] - mtime) < 0.01:
+                    conn.execute(f"UPDATE file_hashes SET {col} = ? WHERE ruta = ?", (valor_hash, ruta))
+                else:
+                    hr = None if completo else valor_hash
+                    hc = valor_hash if completo else None
+                    conn.execute(
+                        "INSERT OR REPLACE INTO file_hashes (ruta, tamano, mtime, hash_rapido, hash_completo) VALUES (?, ?, ?, ?, ?)",
+                        (ruta, tamano, mtime, hr, hc)
+                    )
+        except Exception:
+            pass
+
+def detectar_idiomas(ruta):
+    """Detecta los idiomas presentes en el nombre del archivo o su carpeta inmediata"""
+    texto = f"{os.path.basename(os.path.dirname(ruta))} {os.path.basename(ruta)}".lower()
+    texto = re.sub(r"[\.\_\-\[\]\(\)]+", " ", texto)
+    encontrados = set()
+    for clave, patron in IDIOMAS_MAP.items():
+        if re.search(patron, texto):
+            encontrados.add(clave)
+    return encontrados
 
 def listar_unidades_windows():
-    """Detecta unidades/volúmenes montados en Windows, macOS y Linux"""
     sistema = platform.system()
     if sistema == "Windows":
         unidades = []
@@ -36,7 +111,6 @@ def listar_unidades_windows():
         return puntos or [os.path.expanduser("~")]
 
 def eliminar_archivo_seguro(ruta):
-    """Envía a la papelera mediante send2trash si está disponible o elimina en red/fallback"""
     try:
         from send2trash import send2trash
         send2trash(os.path.normpath(ruta))
@@ -49,7 +123,6 @@ def eliminar_archivo_seguro(ruta):
             return False
 
 def abrir_ruta_sistema(ruta):
-    """Abre un archivo o carpeta en Windows, macOS o Linux"""
     sistema = platform.system()
     if sistema == "Windows":
         os.startfile(ruta)
@@ -66,18 +139,49 @@ def tamano_legible(bytes_size):
     return "?"
 
 def normalizar_titulo_video(nombre_archivo):
-    """Limpia etiquetas de resolución/códec pero CONSERVA SxxExx para no mezclar episodios"""
     base = os.path.splitext(nombre_archivo)[0].lower()
     base = re.sub(r"[\.\_\-\[\]\(\)]+", " ", base)
-    patron_tags = r"\b(2160p|1080p|1080i|720p|480p|4k|uhd|fhd|hd|hdr|hdr10|dv|dolby|vision|x264|x265|h264|h265|hevc|av1|bluray|bdrip|brrip|webrip|web|dl|remux|proper|repack|dts|ac3|eac3|aac|truehd|atmos|10bit|8bit|25fps|24fps|30fps|60fps|128kbit|dual|castellano|latino|spanish|english|multi|subs)\b"
+    patron_tags = r"\b(2160p|1080p|1080i|720p|480p|4k|uhd|fhd|hd|hdr|hdr10|dv|dolby|vision|x264|x265|h264|h265|hevc|av1|bluray|bdrip|brrip|webrip|web|dl|remux|proper|repack|dts|ac3|eac3|aac|truehd|atmos|10bit|8bit|25fps|24fps|30fps|60fps|128kbit|dual|castellano|latino|spanish|english|multi|subs|vose|vos|vo)\b"
     base = re.sub(patron_tags, " ", base)
     base = re.sub(r"\s+", " ", base).strip()
     return base
 
-def obtener_duracion_segundos(ruta):
-    """Obtiene la duración exacta en segundos de un vídeo mediante OpenCV"""
+import tempfile
+
+AVISOS_LOG_FILE = os.path.join(BASE_DIR, "avisos_videos.log")
+
+def _abrir_capture_con_log(ruta):
+    """Abre cv2.VideoCapture capturando avisos internos de FFmpeg/OpenCV y asociándolos a la ruta"""
+    cap = None
+    mensaje_ffmpeg = ""
     try:
-        cap = cv2.VideoCapture(ruta)
+        stderr_fd = 2
+        saved_stderr = os.dup(stderr_fd)
+        with tempfile.TemporaryFile(mode="w+b") as tmp:
+            os.dup2(tmp.fileno(), stderr_fd)
+            try:
+                cap = _abrir_capture_con_log(ruta)
+            finally:
+                os.dup2(saved_stderr, stderr_fd)
+                os.close(saved_stderr)
+            tmp.seek(0)
+            mensaje_ffmpeg = tmp.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        cap = _abrir_capture_con_log(ruta)
+
+    if mensaje_ffmpeg:
+        linea_log = f"[AVISO VIDEO] {ruta}\n    -> {mensaje_ffmpeg}\n"
+        print(linea_log.strip())
+        try:
+            with open(AVISOS_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(linea_log)
+        except Exception:
+            pass
+    return cap
+
+def obtener_duracion_segundos(ruta):
+    try:
+        cap = _abrir_capture_con_log(ruta)
         if not cap.isOpened():
             return 0
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
@@ -90,7 +194,6 @@ def obtener_duracion_segundos(ruta):
     return 0
 
 def hash_rapido_video(ruta, chunk_size=1024 * 1024):
-    """Calcula un hash SHA-256 en 5 puntos distintos del vídeo"""
     tam = os.path.getsize(ruta)
     h = hashlib.sha256()
     h.update(str(tam).encode())
@@ -107,7 +210,6 @@ def hash_rapido_video(ruta, chunk_size=1024 * 1024):
     return h.hexdigest()
 
 def hash_completo_video(ruta, block_size=4 * 1024 * 1024):
-    """Calcula el SHA-256 completo de todo el archivo (100% de los bytes)"""
     h = hashlib.sha256()
     with open(ruta, "rb") as f:
         while True:
@@ -118,7 +220,6 @@ def hash_completo_video(ruta, block_size=4 * 1024 * 1024):
     return h.hexdigest()
 
 def extraer_info_y_frame(ruta, ancho_thumb=340, alto_thumb=190):
-    """Extrae resolución, duración y un fotograma al 35% del vídeo"""
     info = {
         "nombre": os.path.basename(ruta),
         "ruta": ruta,
@@ -128,27 +229,23 @@ def extraer_info_y_frame(ruta, ancho_thumb=340, alto_thumb=190):
         "imagen": None
     }
     try:
-        cap = cv2.VideoCapture(ruta)
+        cap = _abrir_capture_con_log(ruta)
         if not cap.isOpened():
             return info
-
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fps = cap.get(cv2.CAP_PROP_FPS) or 0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
         info["resolucion"] = f"{w}x{h}"
         if fps > 0 and total_frames > 0:
             segs = int(total_frames / fps)
             mins, s = divmod(segs, 60)
             hrs, mins = divmod(mins, 60)
             info["duracion"] = f"{hrs:02d}:{mins:02d}:{s:02d}"
-
         target_frame = max(0, int(total_frames * 0.35))
         cap.set(cv2.CAP_PROP_POS_FRAMES, target_frame)
         ret, frame = cap.read()
         cap.release()
-
         if ret:
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             img = Image.fromarray(frame_rgb)
@@ -158,34 +255,29 @@ def extraer_info_y_frame(ruta, ancho_thumb=340, alto_thumb=190):
         pass
     return info
 
-import json
-
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
-
 def cargar_config():
-    """Carga las rutas, exclusiones y opciones de los checkboxes desde config.json"""
     defecto = {
         "rutas_escanear": [],
         "rutas_ignoradas": [],
         "incluir_calidades": True,
+        "ignorar_idiomas": True,
         "hash_completo": False
     }
     if not os.path.exists(CONFIG_FILE):
         return defecto
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            datos = json.load(f)
-            defecto.update(datos)
+            defecto.update(json.load(f))
     except Exception:
         pass
     return defecto
 
-def guardar_config(rutas_escanear, rutas_ignoradas, incluir_calidades, hash_completo):
-    """Guarda automáticamente la configuración actual en config.json"""
+def guardar_config(rutas_escanear, rutas_ignoradas, incluir_calidades, ignorar_idiomas, hash_completo):
     datos = {
         "rutas_escanear": list(rutas_escanear),
         "rutas_ignoradas": list(rutas_ignoradas),
         "incluir_calidades": bool(incluir_calidades),
+        "ignorar_idiomas": bool(ignorar_idiomas),
         "hash_completo": bool(hash_completo)
     }
     try:
