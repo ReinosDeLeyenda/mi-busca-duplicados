@@ -1,0 +1,28 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# Caché y compilados de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Empaquetado / Ejecutables (PyInstaller, build, dist)
+build/
+dist/
+*.spec
+*.egg-info/
+
+# IDEs y Editores
+.vscode/
+.idea/
+*.sublime-workspace
+
+# Archivos temporales de Windows y pruebas locales
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp
