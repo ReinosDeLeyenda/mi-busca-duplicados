@@ -11,7 +11,11 @@ import cv2
 from PIL import Image, ImageTk
 
 EXTS_VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".flv", ".webm"}
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+import sys
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 CACHE_DB_FILE = os.path.join(BASE_DIR, "hashes_cache.db")
 
@@ -308,5 +312,7 @@ def guardar_config(rutas_escanear, rutas_ignoradas, incluir_calidades, ignorar_i
             json.dump(datos, f, indent=4, ensure_ascii=False)
     except Exception:
         pass
+
+
 
 
