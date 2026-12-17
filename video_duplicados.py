@@ -7,7 +7,9 @@ from video_utils import (
     HashCacheDB,
     detectar_idiomas,
     listar_unidades_windows,
-    eliminar_archivo_seguro,
+    es_ruta_red,
+    enviar_a_papelera_solo,
+    eliminar_permanente,
     abrir_ruta_sistema,
     tamano_legible,
     normalizar_titulo_video,
@@ -162,6 +164,7 @@ class BuscadorVideosDuplicados(tk.Tk):
         self.tv.column("carpeta_b", width=310)
 
         self.tv.tag_configure("hash_exacto", background="#ffd6d6", foreground="#990000")
+        self.tv.tag_configure("hash_probable", background="#ffedd5", foreground="#9a3412")
         self.tv.tag_configure("calidad_distinta", background="#ffffff", foreground="#1f2937")
 
         sb = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tv.yview)
@@ -419,7 +422,9 @@ class BuscadorVideosDuplicados(tk.Tk):
                             par_id = tuple(sorted((base.lower(), dup.lower())))
                             if par_id not in pares_registrados:
                                 pares_registrados.add(par_id)
-                                item = (f"HASH [{h_val[:8]}]", "hash_exacto", base, dup)
+                                etiqueta = f"IDÉNTICO [{h_val[:8]}]" if usar_hash_completo else f"PROBABLE [{h_val[:8]}]"
+                                tag_css = "hash_exacto" if usar_hash_completo else "hash_probable"
+                                item = (etiqueta, tag_css, base, dup)
                                 self.after(0, lambda it=item: self._insertar_pareja_en_vivo(*it))
 
             if incluir_calidades:
@@ -513,27 +518,82 @@ class BuscadorVideosDuplicados(tk.Tk):
         sel = self.tv.selection()
         if not sel:
             return
+        idx = int(sel[0])
+        tipo_actual, tag_actual, ruta_a, ruta_b = self.parejas_duplicadas[idx]
         panel = self.panel_a if lado == "A" else self.panel_b
         ruta = panel["ruta_actual"]
         if not ruta or not os.path.exists(ruta):
             messagebox.showwarning("Aviso", "El archivo ya no existe.")
             return
-        es_red = ruta.startswith("\\\\")
-        aviso = (
-            f"ATENCIÓN: Al estar en red, se borrará PERMANENTEMENTE (sin Papelera).\n\n¿Eliminar Copia {lado}?\n{ruta}"
-            if es_red else
-            f"¿Enviar la Copia {lado} a la Papelera de reciclaje?\n\n{ruta}"
-        )
-        if not messagebox.askyesno("Confirmar eliminación", aviso):
+
+        # Si era PROBABLE (solo 5 puntos), verificar SHA-256 al 100% antes de borrar
+        if tag_actual == "hash_probable" and os.path.exists(ruta_a) and os.path.exists(ruta_b):
+            self.status_var.set("Verificando SHA-256 completo (100% de los bytes) antes de borrar...")
+            self.update_idletasks()
+            try:
+                ha, _ = self._obtener_hash_con_cache(ruta_a, usar_hash_completo=True)
+                hb, _ = self._obtener_hash_con_cache(ruta_b, usar_hash_completo=True)
+                if ha != hb:
+                    self.status_var.set("¡ALERTA! Los archivos NO son idénticos al 100%.")
+                    if not messagebox.askyesno(
+                        "⚠️ Archivos diferentes detectados",
+                        "La verificación SHA-256 del 100% indica que ambos archivos tienen bytes distintos "
+                        "(aunque coincidían en los 5 puntos de muestreo).\n\n"
+                        f"¿Seguro que quieres continuar con el borrado de la Copia {lado}?\n{ruta}",
+                        icon="warning"
+                    ):
+                        return
+                else:
+                    self.status_var.set("Verificado: SHA-256 idéntico al 100%.")
+            except Exception as e:
+                messagebox.showerror("Error verificando hash", f"No se pudo verificar el archivo al 100%:\n{e}")
+                return
+
+        # Comprobar si es unidad de red (UNC o unidad mapeada Z:\ / /mnt)
+        if es_ruta_red(ruta):
+            aviso_red = (
+                f"ATENCIÓN: '{ruta}' está en una unidad de red o volumen externo sin Papelera.\n\n"
+                "El archivo se eliminará PERMANENTEMENTE y no se podrá recuperar.\n\n"
+                f"¿Eliminar definitivamente la Copia {lado}?"
+            )
+            if not messagebox.askyesno("Confirmar borrado permanente", aviso_red, icon="warning"):
+                return
+            ok, err = eliminar_permanente(ruta)
+            if ok:
+                self._marcar_eliminado_ui(sel[0], panel, "Eliminado permanentemente.")
+            else:
+                messagebox.showerror("Error", f"No se pudo eliminar el archivo:\n{err}")
             return
-        if eliminar_archivo_seguro(ruta):
-            self.tv.delete(sel[0])
-            panel["img"].config(image="", text="Archivo eliminado", width=48, height=12)
-            panel["ruta_actual"] = None
-            messagebox.showinfo("Eliminado", "El vídeo se ha eliminado correctamente.")
+
+        # Disco local: intentar Papelera primero y pedir permiso explícito si falla
+        if not messagebox.askyesno("Confirmar eliminación", f"¿Enviar la Copia {lado} a la Papelera de reciclaje?\n\n{ruta}"):
+            return
+
+        ok, err = enviar_a_papelera_solo(ruta)
+        if ok:
+            self._marcar_eliminado_ui(sel[0], panel, "Movido a la Papelera de reciclaje.")
         else:
-            messagebox.showerror("Error", "No se pudo eliminar el archivo.")
+            permiso_def = messagebox.askyesno(
+                "No se pudo enviar a la Papelera",
+                f"Windows/Sistema no pudo mover el archivo a la Papelera:\n{err}\n\n"
+                f"¿Deseas BORRARLO DEFINITIVAMENTE (sin recuperación)?\n{ruta}",
+                icon="warning"
+            )
+            if permiso_def:
+                ok_perm, err_perm = eliminar_permanente(ruta)
+                if ok_perm:
+                    self._marcar_eliminado_ui(sel[0], panel, "Eliminado permanentemente.")
+                else:
+                    messagebox.showerror("Error", f"No se pudo borrar el archivo:\n{err_perm}")
+
+    def _marcar_eliminado_ui(self, item_id, panel, msg):
+        self.tv.delete(item_id)
+        panel["img"].config(image="", text="Archivo eliminado", width=48, height=12)
+        panel["ruta_actual"] = None
+        self.status_var.set(msg)
+        messagebox.showinfo("Eliminado", msg)
 
 if __name__ == "__main__":
     app = BuscadorVideosDuplicados()
     app.mainloop()
+
