@@ -110,17 +110,40 @@ def listar_unidades_windows():
                     break
         return puntos or [os.path.expanduser("~")]
 
-def eliminar_archivo_seguro(ruta):
+def es_ruta_red(ruta):
+    """Detecta rutas UNC (\\Servidor\...) y unidades de red mapeadas (Z:\, /mnt/...)"""
+    ruta_norm = os.path.normpath(ruta)
+    if ruta_norm.startswith("\\\\") or ruta_norm.startswith("//"):
+        return True
+    sistema = platform.system()
+    if sistema == "Windows":
+        unidad, _ = os.path.splitdrive(ruta_norm)
+        if unidad:
+            # DRIVE_REMOTE = 4
+            tipo = ctypes.windll.kernel32.GetDriveTypeW(unidad + "\\")
+            return tipo == 4
+    else:
+        for prefijo in ("/mnt/", "/media/", "/run/media/", "/Volumes/"):
+            if ruta_norm.startswith(prefijo):
+                return True
+    return False
+
+def enviar_a_papelera_solo(ruta):
+    """Intenta enviar a la papelera SIN borrar definitivamente si falla"""
     try:
         from send2trash import send2trash
         send2trash(os.path.normpath(ruta))
-        return True
-    except Exception:
-        try:
-            os.remove(ruta)
-            return True
-        except Exception:
-            return False
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+def eliminar_permanente(ruta):
+    """Borra el archivo definitivamente del disco"""
+    try:
+        os.remove(os.path.normpath(ruta))
+        return True, ""
+    except Exception as e:
+        return False, str(e)
 
 def abrir_ruta_sistema(ruta):
     sistema = platform.system()
@@ -160,14 +183,14 @@ def _abrir_capture_con_log(ruta):
         with tempfile.TemporaryFile(mode="w+b") as tmp:
             os.dup2(tmp.fileno(), stderr_fd)
             try:
-                cap = _abrir_capture_con_log(ruta)
+                cap = cv2.VideoCapture(ruta)
             finally:
                 os.dup2(saved_stderr, stderr_fd)
                 os.close(saved_stderr)
             tmp.seek(0)
             mensaje_ffmpeg = tmp.read().decode("utf-8", errors="replace").strip()
     except Exception:
-        cap = _abrir_capture_con_log(ruta)
+        cap = cv2.VideoCapture(ruta)
 
     if mensaje_ffmpeg:
         linea_log = f"[AVISO VIDEO] {ruta}\n    -> {mensaje_ffmpeg}\n"
@@ -285,4 +308,5 @@ def guardar_config(rutas_escanear, rutas_ignoradas, incluir_calidades, ignorar_i
             json.dump(datos, f, indent=4, ensure_ascii=False)
     except Exception:
         pass
+
 
